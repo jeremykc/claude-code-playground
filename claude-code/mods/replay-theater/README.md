@@ -2,6 +2,53 @@
 
 A Claude Code mod that lets you step through the file edits Claude made in the last turn, one diff at a time. We're sharing it as an example of a mod that records tool calls without changing them and gives you a pane with buttons to review them afterwards.
 
+## The restyle (this fork, v0.2.0)
+
+This fork restyles Replay Theater. How it records edits, groups them by turn and opens with `/replay` is unchanged; what changed is how it looks. Where the sections below describe the original look, this section wins.
+
+**The card above the prompt.** After a turn that edits files, a card replaces the one-line hint:
+
+- a pink play icon, a small `REPLAY THEATER` label and a heading such as "4 edits ready to replay"
+- a `Claude:` line with the first sentence of Claude's reply that turn
+- the edited file names, then a **Replay edits** button (or press `r`) and an "or type /replay" hint
+
+**The pane.** Docked beside the chat in the desktop app, or inline in the terminal:
+
+- totals at the top: "4 edits in 4 files", with lines added and removed in green and red
+- **The edits, in order**: a numbered timeline, one row per edit, with its file, its folder ("in src") and its +/− counts. The current edit is highlighted; click a row or press `1`–`9` to jump to it
+- **Edit 1 of 4**: the file, where it sits and the tool, then the diff. A changed line is shown as a removed row and an added row, and the words that changed are highlighted inside them
+- a legend (Removed, Added, Changed word, Unchanged), then **Previous edit** and **Next edit** (`p` and `n`). On the last edit, Next edit becomes **Done**, which closes the pane; `Escape` closes it at any time
+
+**Colors.** A fixed, softer dark palette: a dusky pink accent (`#e46aa8`), muted green and red (`#98ce9f`, `#e38983`), and dark maroon and green rows for the diff (`#392522`, `#233125`). They're set in the `C` object at the top of `hooks/replay-theater.mjs`. They're picked for dark themes and look off on a light one.
+
+**Also fixed.** File paths on Windows now show as a file name and folder (`greet.js · in src`) instead of the full path.
+
+The desktop app draws the icons, timeline dots and legend swatches as SVG. Terminals, which have no SVG, get text in their place (`▶`, ` 1 `, `■`).
+
+### Install this version
+
+The fork's default branch is the restyle, so a plain clone gets it:
+
+```bash
+git clone https://github.com/jeremykc/claude-code-playground.git
+cd claude-code-playground/claude-code/mods
+claude plugin marketplace add ./
+claude plugin install replay-theater@claude-code-playground-mods --scope user
+```
+
+Restart Claude Code afterwards. If you already have the original installed from a local clone, run `claude plugin marketplace update claude-code-playground-mods` and then `claude plugin update replay-theater@claude-code-playground-mods`.
+
+### Keeping up with the original
+
+The original lives at [anthropics/claude-code-playground](https://github.com/anthropics/claude-code-playground). To bring its changes into this branch, from a clone with the original added as the `upstream` remote:
+
+```bash
+git pull upstream main
+git push
+```
+
+A merge conflict can only come from changes to the same lines of `hooks/replay-theater.mjs` that the restyle changed.
+
 ## What this shows
 
 While a turn runs, Replay Theater records each file edit Claude makes (the Edit, Write and MultiEdit tool calls): the file, and the text before and after. When the turn ends, a hint appears above the prompt:
