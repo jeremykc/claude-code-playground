@@ -4,38 +4,58 @@
 // Replay Theater: records the file edits Claude makes in a turn, then lets you
 // step through them in a pane, one diff at a time.
 //
+// Restyled: a card above the prompt, and a pane with a timeline of edits and
+// word-level diffs, in a softer dark palette.
+//
 // Claude Code 2.1.280 function hooks. Load with --plugin-dir.
 
 const PANE_ID = "replay-theater";
 const MAX_DIFF_LINES = 12;
 const MAX_LCS_LINES = 400;
+const MAX_WORD_TOKENS = 240;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
+
+// The palette.
+const C = {
+  pink: "#e46aa8", pinkLabel: "#df78ab", playBg: "#3e2a33", rowCurrent: "#36232c",
+  ring: "#8d8b88", ringText: "#d9d7d3", title: "#f9f7f4", text: "#e9e8e5",
+  summary: "#bdbebb", detail: "#b0afab", section: "#83817e", faint: "#8a8a88",
+  where: "#787875", hint: "#a3a3a3", rule: "#3a3a37", cardBg: "#1f201d", cardBorder: "#333333",
+  green: "#98ce9f", red: "#e38983", plus: "#9ec7a3", minus: "#dd8987",
+  addRow: "#233125", remRow: "#392522", addWord: "#396245", remWord: "#813d39",
+  addMark: "#96d29c", remMark: "#ec8984", codeText: "#f5f1ee", diffBorder: "#3d3d3a",
+  legendText: "#adada8", legendAddBorder: "#667f6c", legendRemBorder: "#845f5f",
+  legendAddFill: "#232d20", legendRemFill: "#39231f", legendNoneBorder: "#6b6a67",
+};
 
 // Module state. `pending` fills during a turn; `replay` is the last finished
 // turn's steps, the ones the pane shows.
-const state = { pending: [], replay: [], index: 0, isOpen: false, inBand: false, turns: 0 };
+const state = { pending: [], replay: [], summary: "", index: 0, isOpen: false, inBand: false, turns: 0 };
 
-function relPath(cwd, path) {
-  if (!path) return "(unknown file)";
-  if (cwd && path.startsWith(cwd + "/")) return path.slice(cwd.length + 1);
-  return path;
+// Where a file sits: its name, its folder ("src", "project root"), and its
+// path relative to the project. Handles Windows paths.
+function locate(cwd, path) {
+  if (!path) return { name: "(unknown file)", where: "", file: "(unknown file)" };
+  const full = String(path).replace(/\\/g, "/");
+  const root = String(cwd || "").replace(/\\/g, "/").replace(/\/$/, "");
+  const parts = full.split("/");
+  const name = parts[parts.length - 1] || full;
+  if (root && full.toLowerCase().startsWith(root.toLowerCase() + "/")) {
+    const file = full.slice(root.length + 1);
+    return { name, where: file.split("/").slice(0, -1).join("/") || "project root", file };
+  }
+  return { name, where: parts[parts.length - 2] || "", file: full };
 }
 
 function splitLines(text) {
   if (text === undefined || text === null || text === "") return [];
-  const lines = String(text).split("\n");
+  const lines = String(text).replace(/\r\n/g, "\n").split("\n");
   if (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
   return lines;
 }
 
-// A line diff. Small inputs get an LCS diff, so unchanged lines show as
-// context; large ones fall back to all-removed then all-added.
-function diffLines(oldText, newText) {
-  const a = splitLines(oldText);
-  const b = splitLines(newText);
-  if (a.length > MAX_LCS_LINES || b.length > MAX_LCS_LINES) {
-    return [...a.map((t) => ({ op: "-", t })), ...b.map((t) => ({ op: "+", t }))];
-  }
+// A longest-common-subsequence walk over two lists.
+function lcs(a, b) {
   const n = a.length, m = b.length;
   const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
   for (let i = n - 1; i >= 0; i--)
@@ -50,7 +70,18 @@ function diffLines(oldText, newText) {
   }
   while (i < n) out.push({ op: "-", t: a[i++] });
   while (j < m) out.push({ op: "+", t: b[j++] });
-  return trimContext(out);
+  return out;
+}
+
+// A line diff. Small inputs get an LCS diff, so unchanged lines show as
+// context; large ones fall back to all-removed then all-added.
+function diffLines(oldText, newText) {
+  const a = splitLines(oldText);
+  const b = splitLines(newText);
+  if (a.length > MAX_LCS_LINES || b.length > MAX_LCS_LINES) {
+    return [...a.map((t) => ({ op: "-", t })), ...b.map((t) => ({ op: "+", t }))];
+  }
+  return markWords(trimContext(lcs(a, b)));
 }
 
 // Keep one line of context around each change, so a long file's Write shows
@@ -68,6 +99,38 @@ function trimContext(lines) {
   return out;
 }
 
+// Pairs each run of removed lines with the added lines after it, and marks
+// the words that changed, so the diff can highlight them.
+function markWords(lines) {
+  const tokens = (s) => s.split(/(\s+|[A-Za-z0-9_$]+)/).filter((t) => t !== "");
+  const out = lines.map((l) => ({ ...l }));
+  let k = 0;
+  while (k < out.length) {
+    if (out[k].op !== "-") { k++; continue; }
+    const delStart = k;
+    while (k < out.length && out[k].op === "-") k++;
+    const addStart = k;
+    while (k < out.length && out[k].op === "+") k++;
+    for (let n = 0; n < Math.min(addStart - delStart, k - addStart); n++) {
+      const del = out[delStart + n], add = out[addStart + n];
+      const a = tokens(del.t), b = tokens(add.t);
+      if (a.length > MAX_WORD_TOKENS || b.length > MAX_WORD_TOKENS) continue;
+      const ops = lcs(a, b);
+      if (!ops.some((o) => o.op === " " && o.t.trim() !== "")) continue;
+      const push = (list, t, isChanged) => {
+        const last = list[list.length - 1];
+        if (last && last.isChanged === isChanged) last.t += t; else list.push({ t, isChanged });
+      };
+      del.words = []; add.words = [];
+      for (const o of ops) {
+        if (o.op !== "+") push(del.words, o.t, o.op === "-");
+        if (o.op !== "-") push(add.words, o.t, o.op === "+");
+      }
+    }
+  }
+  return out;
+}
+
 function countChanges(diff) {
   let add = 0, del = 0;
   for (const l of diff) { if (l.op === "+") add++; else if (l.op === "-") del++; }
@@ -78,13 +141,13 @@ function countChanges(diff) {
 async function stepsFor($, e) {
   let cwd = "";
   try { cwd = await $.session.cwd(); } catch { /* keep the full path */ }
-  const file = relPath(cwd, e.file_path);
+  const at = locate(cwd, e.file_path);
   if (e.tool === "Edit") {
-    return [{ tool: "Edit", file, diff: diffLines(e.old_string, e.new_string), note: e.replace_all ? "replace all" : "" }];
+    return [{ tool: "Edit", ...at, diff: diffLines(e.old_string, e.new_string), note: e.replace_all ? "replace all" : "" }];
   }
   if (e.tool === "MultiEdit" && Array.isArray(e.edits)) {
     return e.edits.map((ed, k) => ({
-      tool: "MultiEdit", file, diff: diffLines(ed.old_string, ed.new_string), note: `edit ${k + 1} of ${e.edits.length}`,
+      tool: "MultiEdit", ...at, diff: diffLines(ed.old_string, ed.new_string), note: `edit ${k + 1} of ${e.edits.length}`,
     }));
   }
   if (e.tool === "Write") {
@@ -96,14 +159,44 @@ async function stepsFor($, e) {
         isNew = false;
       }
     } catch { /* unreadable: show it as a new file */ }
-    return [{ tool: "Write", file, diff: diffLines(before, e.content), note: isNew ? "new file" : "rewrite" }];
+    return [{ tool: "Write", ...at, diff: diffLines(before, e.content), note: isNew ? "new file" : "rewrite" }];
   }
   return [];
 }
 
-function hintText() {
-  const n = state.replay.length;
-  return `▶ Replay: ${n} edit${n === 1 ? "" : "s"} (press r)`;
+// The first sentence of Claude's answer, as plain text, for the card.
+function summarize(answer) {
+  const para = String(answer || "").replace(/```[\s\S]*?```/g, " ").split(/\n\s*\n/)
+    .map((s) => s.trim()).find((s) => s && !s.startsWith("#")) || "";
+  const plain = para.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1").replace(/[`*_]+/g, "")
+    .replace(/^\s*[-•]\s+/gm, "").replace(/\s+/g, " ").trim();
+  const first = (/^(.+?[.!?])(\s|$)/.exec(plain)?.[1] || plain).replace(/:$/, ".");
+  return first.length > 180 ? first.slice(0, 177).trimEnd() + "…" : first;
+}
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
+// ---------- drawings, for surfaces with Svg ----------
+
+const playIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="${C.playBg}"/><path d="M16 12.5 L28 20 L16 27.5 Z" fill="${C.pink}" stroke="${C.pink}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+
+// A numbered dot, with the timeline's line above and below it.
+const numberDot = (n, isCurrent, isFirst, isLast) =>
+  `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="36" viewBox="0 0 26 36">` +
+  (isFirst ? "" : `<rect x="12.25" y="0" width="1.5" height="5" fill="${C.rule}"/>`) +
+  (isLast ? "" : `<rect x="12.25" y="31" width="1.5" height="5" fill="${C.rule}"/>`) +
+  `<circle cx="13" cy="18" r="${isCurrent ? 12.5 : 11.5}" fill="${isCurrent ? C.pink : "none"}" stroke="${isCurrent ? C.pink : C.ring}" stroke-width="1.5"/>` +
+  `<text x="13" y="22.6" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="${isCurrent ? "#ffffff" : C.ringText}">${n}</text></svg>`;
+
+const rule = `<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1" viewBox="0 0 2000 1" preserveAspectRatio="none"><rect width="2000" height="1" fill="${C.rule}"/></svg>`;
+
+function swatch(kind) {
+  const box = (fill, stroke) => `<rect x="1" y="1" width="16" height="16" rx="3.5" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`;
+  const body = kind === "removed" ? box(C.legendRemFill, C.legendRemBorder)
+    : kind === "added" ? box(C.legendAddFill, C.legendAddBorder)
+    : kind === "unchanged" ? box("none", C.legendNoneBorder)
+    : `<clipPath id="l"><rect x="1" y="1" width="8" height="16"/></clipPath><rect x="1" y="1" width="16" height="16" rx="2" fill="${C.addWord}"/><rect x="1" y="1" width="16" height="16" rx="2" fill="${C.remWord}" clip-path="url(#l)"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">${body}</svg>`;
 }
 
 async function openReplay($) {
@@ -114,69 +207,166 @@ async function openReplay($) {
   // band first (it held the keys if its button was pressed), then open.
   $.ui.invalidate("ui.render");
   await $.clock.sleep(200);
-  const rows = Math.min(MAX_DIFF_LINES + 8, 22);
-  const placed = await $.ui.open({ id: PANE_ID, title: "Replay Theater", focus: true, closeOnEscape: true, rows, columns: 58 });
+  const placed = await $.ui.open({ id: PANE_ID, title: "Replay Theater", focus: true, closeOnEscape: true, rows: 30, columns: 64 });
   // No room for a pane (a narrow terminal): draw the replay in the band.
   state.inBand = placed?.isPlaced === false;
   $.ui.invalidate("ui.render");
   return true;
 }
 
-// The replay view: one step at a time. Drawn in the Pane, or in the band
-// above the prompt when the surface can't place a pane.
+// The replay view: a timeline of every edit, then the current one's diff.
+// Drawn in the Pane, or in the band above the prompt when the surface can't
+// place a pane.
 function replayView($, e, inBand) {
-    const { Box, Text, Button } = $.ui.resolve(e);
-    const maxDiff = inBand ? Math.max(3, Math.min(MAX_DIFF_LINES, (e.maxRows || 20) - 7)) : MAX_DIFF_LINES;
-    const total = state.replay.length;
-    if (!total) return Text({ dimColor: true, children: "No edits to replay." });
-    const k = Math.max(0, Math.min(state.index, total - 1));
-    const step = state.replay[k];
-    const width = Math.max(40, (e.bodyColumns || 100) - 4);
-    const { add, del } = countChanges(step.diff);
-    const shown = step.diff.slice(0, maxDiff);
+  const els = $.ui.resolve(e);
+  const { Box, Text, Button } = els;
+  const Svg = els.Svg;
+  const total = state.replay.length;
+  if (!total) return Text({ color: C.faint, children: "No edits to replay." });
+  const isTerminal = e.surface === "terminal";
+  const k = Math.max(0, Math.min(state.index, total - 1));
+  const step = state.replay[k];
+  const maxDiff = inBand ? Math.max(3, Math.min(MAX_DIFF_LINES, (e.maxRows || 20) - 7)) : isTerminal ? 14 : 60;
 
-    const diffRows = shown.map((l, n) => {
-      const color = l.op === "+" ? "green" : l.op === "-" ? "red" : undefined;
-      const line = `${l.op === "~" ? " " : l.op} ${l.t}`.slice(0, width);
-      return Text({ key: `d${n}`, color, dimColor: l.op === " " || l.op === "~", wrap: "truncate-end", children: line });
+  const go = (to) => { state.index = Math.max(0, Math.min(to, total - 1)); $.ui.invalidate("ui.render"); };
+  const close = () => {
+    state.isOpen = false;
+    if (!state.inBand) $.ui.close({ id: PANE_ID });
+    state.inBand = false;
+    $.ui.invalidate("ui.render");
+  };
+
+  // A minimized pane in the desktop app: a glance.
+  if (e.props?.placement === "widget") {
+    return Box({ flexDirection: "column", children: [
+      Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: `EDIT ${k + 1} OF ${total}` }),
+      Text({ key: "n", weight: "semibold", color: C.title, wrap: "truncate-end", children: step.name }),
+    ] });
+  }
+
+  const files = new Set(state.replay.map((s) => s.file)).size;
+  let added = 0, removed = 0;
+  for (const s of state.replay) { const c = countChanges(s.diff); added += c.add; removed += c.del; }
+
+  const timeline = state.replay.map((s, n) => {
+    const isCurrent = n === k;
+    const { add, del } = countChanges(s.diff);
+    return Button({
+      key: `step-${n}`, plain: true, label: `Edit ${n + 1}: ${s.name}`, hotkey: n < 9 ? String(n + 1) : undefined,
+      onPress: () => go(n),
+      children: Box({
+        flexDirection: "row", alignItems: "center", gap: "sm", paddingX: "sm",
+        backgroundColor: isCurrent ? C.rowCurrent : undefined,
+        children: [
+          Svg
+            ? Svg({ key: "dot", source: numberDot(n + 1, isCurrent, n === 0, n === total - 1), alt: String(n + 1), width: 26, height: 36 })
+            : Text({ key: "dot", color: isCurrent ? C.title : C.ringText, backgroundColor: isCurrent ? C.pink : undefined, children: ` ${n + 1} ` }),
+          Text({ key: "name", color: isCurrent ? C.title : C.text, weight: isCurrent ? "semibold" : "regular", bold: isCurrent && isTerminal, wrap: "truncate-end", children: s.name }),
+          s.where && s.where !== "project root"
+            ? Text({ key: "where", color: C.where, size: "footnote", wrap: "truncate-end", children: `in ${s.where}` })
+            : null,
+          Box({ key: "gap", flexGrow: 1 }),
+          Text({ key: "add", color: C.plus, tabular: true, children: `+${add}` }),
+          Text({ key: "del", color: C.minus, tabular: true, children: `−${del}` }),
+        ].filter(Boolean),
+      }),
     });
-    if (step.diff.length > maxDiff) diffRows.push(Text({ key: "more", dimColor: true, children: `  … ${step.diff.length - maxDiff} more lines` }));
-    if (!shown.length) diffRows.push(Text({ key: "empty", dimColor: true, children: "  (no line changes)" }));
+  });
 
-    // The step list: one cell per step, the current one highlighted.
-    const strip = state.replay.map((s, n) =>
-      Text({ key: `s${n}`, inverse: n === k, color: n === k ? "cyan" : undefined, dimColor: n !== k, children: ` ${n + 1} ` }));
+  const shown = step.diff.slice(0, maxDiff);
+  const diffRows = shown.map((l, n) => {
+    if (l.op === "~") return Text({ key: `d${n}`, color: C.section, mono: true, children: "  ⋯" });
+    const bg = l.op === "+" ? C.addRow : l.op === "-" ? C.remRow : undefined;
+    const wordBg = l.op === "+" ? C.addWord : C.remWord;
+    const marker = l.op === "+" ? "+" : l.op === "-" ? "−" : " ";
+    const markColor = l.op === "+" ? C.addMark : l.op === "-" ? C.remMark : undefined;
+    const body = l.words
+      ? l.words.map((w, j) => (w.isChanged ? Text({ key: `w${j}`, backgroundColor: wordBg, children: w.t }) : w.t))
+      : [l.t === "" ? " " : l.t];
+    return Box({ key: `d${n}`, flexDirection: "row", paddingX: "sm", backgroundColor: bg, children:
+      Text({ mono: true, wrap: isTerminal ? "truncate-end" : "wrap", color: l.op === " " ? C.detail : C.codeText, children: [
+        Text({ key: "m", color: markColor, children: `${marker} ` }), ...body,
+      ] }),
+    });
+  });
+  if (step.diff.length > maxDiff) diffRows.push(Text({ key: "more", color: C.section, mono: true, children: `  … ${step.diff.length - maxDiff} more lines` }));
+  if (!shown.length) diffRows.push(Text({ key: "empty", color: C.section, mono: true, children: "  (no line changes)" }));
 
-    const go = (to) => { state.index = Math.max(0, Math.min(to, total - 1)); $.ui.invalidate("ui.render"); };
-    const close = () => {
-      state.isOpen = false;
-      if (!state.inBand) $.ui.close({ id: PANE_ID });
-      state.inBand = false;
-      $.ui.invalidate("ui.render");
-    };
+  const detail = [step.where === "project root" ? `${step.name}, project root` : step.file, step.tool, step.note].filter(Boolean).join(" · ");
+  const legend = (kind, label, glyph) => Box({ key: kind, flexDirection: "row", gap: "xs", alignItems: "center", children: [
+    Svg ? Svg({ key: "s", source: swatch(kind), alt: "", width: 18, height: 18 })
+      : Text({ key: "s", color: kind === "added" ? C.addMark : kind === "removed" ? C.remMark : C.section, children: glyph }),
+    Text({ key: "t", size: "footnote", color: C.legendText, children: label }),
+  ] });
+  const isLast = k === total - 1;
 
-    return Box({
-      flexDirection: "column", borderStyle: "round", borderColor: "magenta", paddingX: 1,
+  return Box({
+    flexDirection: "column", gap: "md", paddingX: isTerminal ? 1 : "sm",
+    children: [
+      Box({ key: "head", flexDirection: "column", children: [
+        Text({ key: "t", size: "heading", weight: "semibold", bold: true, color: C.title, children: `${plural(total, "edit")} in ${plural(files, "file")}` }),
+        Text({ key: "c", children: [
+          Text({ key: "a", color: C.green, children: `${plural(added, "line")} added, ` }),
+          Text({ key: "r", color: C.red, children: `${removed} removed` }),
+        ] }),
+      ] }),
+      Box({ key: "list", flexDirection: "column", gap: "xs", children: [
+        Text({ key: "h", size: "caption", weight: "bold", color: C.section, children: "THE EDITS, IN ORDER" }),
+        Box({ key: "steps", flexDirection: "column", children: timeline }),
+      ] }),
+      Svg ? Svg({ key: "rule", source: rule, alt: "", height: 1 })
+        : Text({ key: "rule", color: C.rule, children: "─".repeat(Math.max(10, (e.props?.bodyColumns || 40) - 2)) }),
+      Box({ key: "step", flexDirection: "column", gap: "xs", children: [
+        Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: `EDIT ${k + 1} OF ${total}` }),
+        Text({ key: "n", size: "heading", weight: "semibold", bold: true, color: C.title, children: step.name }),
+        Text({ key: "d", size: "footnote", color: C.detail, wrap: "truncate-start", children: detail }),
+      ] }),
+      Box({ key: "diff", flexDirection: "column", borderStyle: "round", borderColor: C.diffBorder, overflow: "hidden", paddingY: isTerminal ? 0 : "xs", children: diffRows }),
+      Box({ key: "legend", flexDirection: "row", gap: "md", flexWrap: "wrap", children: [
+        legend("removed", "Removed", "■"), legend("added", "Added", "■"),
+        legend("changed", "Changed word", "◧"), legend("unchanged", "Unchanged", "□"),
+      ] }),
+      Box({ key: "buttons", flexDirection: "row", gap: "sm", children: [
+        Button({ key: "prev", label: "Previous edit", hotkey: "p", dimColor: k === 0, onPress: () => go(k - 1) }),
+        isLast
+          ? Button({ key: "done", variant: "primary", label: "Done", hotkey: "n", autoFocus: true, onPress: close })
+          : Button({ key: "next", variant: "primary", label: "Next edit", hotkey: "n", autoFocus: true, onPress: () => go(k + 1) }),
+      ] }),
+    ],
+  });
+}
+
+// The card above the prompt: how many edits, what Claude said, and a button.
+function card($, e) {
+  const els = $.ui.resolve(e);
+  const { Box, Text, Button } = els;
+  const Svg = els.Svg;
+  const n = state.replay.length;
+  const names = [...new Set(state.replay.map((s) => s.name))];
+  const fileLine = names.length > 6 ? `${names.slice(0, 6).join(" · ")} · +${names.length - 6} more` : names.join(" · ");
+  return Box({ flexDirection: "column", gap: "sm", children: [
+    Box({
+      key: "card", flexDirection: "row", gap: "md", borderStyle: "round", borderColor: C.cardBorder, backgroundColor: C.cardBg, paddingX: "md", paddingY: "sm",
       children: [
-        Box({ flexDirection: "row", justifyContent: "space-between", children: [
-          Text({ bold: true, color: "magenta", children: "▶ Replay Theater" }),
-          Text({ bold: true, children: `step ${k + 1} of ${total}` }),
-        ] }),
-        Box({ flexDirection: "row", children: strip }),
-        Text({ bold: true, color: "cyan", wrap: "truncate-start", children: step.file }),
-        Box({ flexDirection: "row", gap: 2, children: [
-          Text({ dimColor: true, children: `${step.tool}${step.note ? " · " + step.note : ""}` }),
-          Text({ color: "green", children: `+${add}` }),
-          Text({ color: "red", children: `-${del}` }),
-        ] }),
-        Box({ flexDirection: "column", marginTop: 1, children: diffRows }),
-        Box({ flexDirection: "row", gap: 2, marginTop: 1, children: [
-          Button({ key: "prev", label: "◀ Prev", hotkey: "p", onPress: () => go(k - 1) }),
-          Button({ key: "next", label: "Next ▶", hotkey: "n", autoFocus: true, onPress: () => go(k + 1) }),
-          Button({ key: "close", label: "Close", hotkey: "c", onPress: close }),
-        ] }),
+        Svg ? Svg({ key: "play", source: playIcon, alt: "Play", width: 40, height: 40 })
+          : Text({ key: "play", color: C.pink, bold: true, children: "▶" }),
+        Box({ key: "body", flexDirection: "column", flexShrink: 1, children: [
+          Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: "REPLAY THEATER" }),
+          Text({ key: "h", size: "heading", weight: "semibold", color: C.title, children: `${plural(n, "edit")} ready to replay` }),
+          state.summary
+            ? Text({ key: "s", color: C.summary, wrap: "truncate-end", maxLines: 2, children: [
+                Text({ key: "who", weight: "semibold", bold: true, color: C.title, children: "Claude:" }), ` ${state.summary}`,
+              ] })
+            : null,
+          Text({ key: "f", size: "footnote", color: C.faint, wrap: "truncate-end", children: fileLine }),
+        ].filter(Boolean) }),
       ],
-    });
+    }),
+    Box({ key: "row", flexDirection: "row", gap: "md", alignItems: "center", children: [
+      Button({ key: "open-replay", variant: "primary", label: "Replay edits", hotkey: "r", onPress: () => openReplay($) }),
+      Text({ key: "or", color: C.hint, children: "or type /replay" }),
+    ] }),
+  ] });
 }
 
 export function register(on, options) {
@@ -213,6 +403,7 @@ export function register(on, options) {
     const r = await next(e);
     if (e.agentId || !state.pending.length) return r;
     state.replay = state.pending;
+    state.summary = summarize(e.answer);
     state.pending = [];
     state.index = 0;
     state.turns++;
@@ -220,18 +411,11 @@ export function register(on, options) {
     return r;
   });
 
-  // The band above the prompt: the hint and a button that opens the pane.
+  // The band above the prompt: the card and a button that opens the pane.
   on("ui.render", { component: "AbovePrompt" }, ($, e, next) => {
     if (state.isOpen && state.inBand) return replayView($, e, true);
     if (!state.replay.length || state.isOpen) return next(e);
-    const { Box, Text, Button } = $.ui.resolve(e);
-    return Box({
-      flexDirection: "row", gap: 2, paddingX: 1,
-      children: [
-        Text({ color: "magenta", bold: true, children: hintText() }),
-        Button({ key: "open-replay", label: "Replay", hotkey: "r", onPress: () => openReplay($) }),
-      ],
-    });
+    return card($, e);
   });
 
   // The pane.
