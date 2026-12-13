@@ -20,8 +20,9 @@ const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 // Dark values are sampled from the reference video. Backgrounds are
 // translucent tints, picked to land on those exact values over the dark pane
 // (#171714) and to come out as pale tints on a light one. Text colors can't be
-// shared, so the desktop gets CSS light-dark() pairs; terminals, which take
-// only plain colors, get the dark values.
+// shared, and a mod can't ask Claude Code which theme is on, so the `theme`
+// option picks the text palette: `auto` follows the Windows or macOS app
+// theme, `dark` and `light` force one. Terminals always get the dark values.
 
 // Text and accents, dark theme.
 const DARK = {
@@ -58,12 +59,35 @@ const TINT_SOLID = {
 // The colors one surface draws with.
 function palette(e) {
   if (e.surface === "terminal") return { ...DARK, ...TINT_SOLID };
-  const pair = {};
-  for (const k of Object.keys(DARK)) pair[k] = `light-dark(${LIGHT[k]}, ${DARK[k]})`;
-  return { ...pair, ...TINT };
+  return { ...(state.scheme === "light" ? LIGHT : DARK), ...TINT };
 }
 
-// SVG fills (drawn as images, so no light-dark): the pink and the tints,
+// Which theme the system's apps use: Windows' AppsUseLightTheme, or macOS'
+// AppleInterfaceStyle. Anything else, or a failure, counts as dark.
+async function systemScheme($) {
+  try {
+    const r = await $.process.run(
+      ["reg", "query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", "/v", "AppsUseLightTheme"],
+      { timeoutMs: 5000 });
+    if (r.exitCode === 0) return /AppsUseLightTheme\s+REG_DWORD\s+0x0*1\b/i.test(r.stdout) ? "light" : "dark";
+  } catch { /* not Windows */ }
+  try {
+    const r = await $.process.run(["defaults", "read", "-g", "AppleInterfaceStyle"], { timeoutMs: 5000 });
+    return r.exitCode === 0 && /dark/i.test(r.stdout) ? "dark" : "light";
+  } catch { /* not macOS */ }
+  return "dark";
+}
+
+// Brings `state.scheme` up to date, and redraws when it changed.
+async function refreshScheme($) {
+  const next = state.themeOption === "dark" || state.themeOption === "light" ? state.themeOption : await systemScheme($);
+  if (next !== state.scheme) {
+    state.scheme = next;
+    $.ui.invalidate("ui.render");
+  }
+}
+
+// SVG fills (one set for both themes): the pink and the tints,
 // which read on both themes.
 const SVG = {
   pink: "#d965a2", ring: "#8a8884", ringText: "#9e9e9e", check: "#9a9496",
@@ -76,7 +100,10 @@ const SVG = {
 
 // Module state. `pending` fills during a turn; `replay` is the last finished
 // turn's steps, the ones the pane shows.
-const state = { pending: [], replay: [], summary: "", index: 0, isOpen: false, inBand: false, turns: 0 };
+const state = {
+  pending: [], replay: [], summary: "", index: 0, isOpen: false, inBand: false, turns: 0,
+  themeOption: "auto", scheme: "dark",
+};
 
 // Where a file sits: its name, its folder ("src", "project root"), and its
 // path relative to the project. Handles Windows paths.
@@ -256,6 +283,7 @@ async function openReplay($) {
   if (!state.replay.length) return false;
   state.index = 0;
   state.isOpen = true;
+  await refreshScheme($);
   // The pane only takes the keyboard while nothing else holds it. Hide the
   // band first (it held the keys if its button was pressed), then open.
   $.ui.invalidate("ui.render");
@@ -425,10 +453,15 @@ function card($, e) {
 }
 
 export function register(on, options) {
+  state.themeOption = options?.theme || "auto";
+
   // Slash command: /replay opens the pane.
   on("session.start", async ($, e, next) => {
     const r = await next(e);
     await $.command.register({ name: "replay", description: "Replay Theater: step through the last turn's file edits" });
+    // Pick the palette now, and look again every 30 s for a theme switch.
+    await refreshScheme($);
+    if (state.themeOption === "auto") $.clock.every(30000, () => refreshScheme($));
     return r;
   });
 
@@ -459,6 +492,7 @@ export function register(on, options) {
     if (e.agentId || !state.pending.length) return r;
     state.replay = state.pending;
     state.summary = summarize(e.answer);
+    await refreshScheme($);
     state.pending = [];
     state.index = 0;
     state.turns++;
