@@ -2,7 +2,7 @@
 
 A Claude Code mod that lets you step through the file edits Claude made in the last turn, one diff at a time. We're sharing it as an example of a mod that records tool calls without changing them and gives you a pane with buttons to review them afterwards.
 
-## The restyle (this fork, v0.2.0)
+## The restyle (this fork, v0.3.0)
 
 This fork restyles Replay Theater. How it records edits, groups them by turn and opens with `/replay` is unchanged; what changed is how it looks. Where the sections below describe the original look, this section wins.
 
@@ -19,7 +19,9 @@ This fork restyles Replay Theater. How it records edits, groups them by turn and
 - **Edit 1 of 4**: the file, where it sits and the tool, then the diff. A changed line is shown as a removed row and an added row, and the words that changed are highlighted inside them
 - a legend (Removed, Added, Changed word, Unchanged), then **Previous edit** and **Next edit** (`p` and `n`). On the last edit, Next edit becomes **Done**, which closes the pane; `Escape` closes it at any time
 
-**Colors.** A fixed, softer dark palette: a dusky pink accent (`#e46aa8`), muted green and red (`#98ce9f`, `#e38983`), and dark maroon and green rows for the diff (`#392522`, `#233125`). They're set in the `C` object at the top of `hooks/replay-theater.mjs`. They're picked for dark themes and look off on a light one.
+**Colors.** In a dark theme: a pink accent (`#d965a2`), green and rose red for added and removed (`#95d09e`, `#d97587`), and dark maroon and green rows for the diff (`#37201f`, `#233226`). In the desktop app's light theme, text switches to darker versions through CSS `light-dark()`, and the fills are translucent tints that turn pale on white. Terminals always get the dark colors. They're set at the top of `hooks/replay-theater.mjs`: `DARK`, `LIGHT`, and `TINT` for the fills.
+
+**Keys.** On the desktop the buttons show no key badges; click them. In a terminal, `r` opens the replay, `1`–`9` jump to an edit, and `p` and `n` step back and forward.
 
 **Also fixed.** File paths on Windows now show as a file name and folder (`greet.js · in src`) instead of the full path.
 
