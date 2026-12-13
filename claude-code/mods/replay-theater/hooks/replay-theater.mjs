@@ -15,17 +15,63 @@ const MAX_LCS_LINES = 400;
 const MAX_WORD_TOKENS = 240;
 const EDIT_TOOLS = new Set(["Edit", "Write", "MultiEdit"]);
 
-// The palette.
-const C = {
-  pink: "#e46aa8", pinkLabel: "#df78ab", playBg: "#3e2a33", rowCurrent: "#36232c",
-  ring: "#8d8b88", ringText: "#d9d7d3", title: "#f9f7f4", text: "#e9e8e5",
-  summary: "#bdbebb", detail: "#b0afab", section: "#83817e", faint: "#8a8a88",
-  where: "#787875", hint: "#a3a3a3", rule: "#3a3a37", cardBg: "#1f201d", cardBorder: "#333333",
-  green: "#98ce9f", red: "#e38983", plus: "#9ec7a3", minus: "#dd8987",
-  addRow: "#233125", remRow: "#392522", addWord: "#396245", remWord: "#813d39",
-  addMark: "#96d29c", remMark: "#ec8984", codeText: "#f5f1ee", diffBorder: "#3d3d3a",
-  legendText: "#adada8", legendAddBorder: "#667f6c", legendRemBorder: "#845f5f",
-  legendAddFill: "#232d20", legendRemFill: "#39231f", legendNoneBorder: "#6b6a67",
+// ---------- the palette ----------
+//
+// Dark values are sampled from the reference video. Backgrounds are
+// translucent tints, picked to land on those exact values over the dark pane
+// (#171714) and to come out as pale tints on a light one. Text colors can't be
+// shared, so the desktop gets CSS light-dark() pairs; terminals, which take
+// only plain colors, get the dark values.
+
+// Text and accents, dark theme.
+const DARK = {
+  pink: "#d965a2", title: "#f5f2f1", text: "#dbd8d6", summary: "#bdbebb", detail: "#a8a7a6",
+  section: "#7d7c7a", faint: "#8a8a88", where: "#797976", hint: "#a3a3a3", legendText: "#a8a9a7",
+  green: "#95d09e", red: "#d97587", codeText: "#f2ece9", contextText: "#a8a7a6",
+};
+// Text and accents, light theme.
+const LIGHT = {
+  pink: "#c2427f", title: "#1f1e1c", text: "#2e2d2a", summary: "#4a4946", detail: "#6b6965",
+  section: "#8a8884", faint: "#7c7a76", where: "#8f8d89", hint: "#8a8884", legendText: "#6b6965",
+  green: "#2e8540", red: "#c23a55", codeText: "#1f1e1c", contextText: "#6b6965",
+};
+// Translucent fills and lines: right on both themes.
+const TINT = {
+  rowCurrent: "rgba(217, 101, 162, 0.15)",
+  playBg: "rgba(217, 101, 162, 0.16)",
+  remRow: "rgba(200, 60, 70, 0.18)",
+  addRow: "rgba(83, 158, 110, 0.2)",
+  remWord: "rgba(205, 91, 96, 0.5)",
+  addWord: "rgba(112, 187, 129, 0.45)",
+  cardBg: "rgba(128, 128, 128, 0.08)",
+  cardBorder: "rgba(128, 128, 128, 0.28)",
+  rule: "rgba(128, 128, 128, 0.2)",
+  diffBorder: "rgba(128, 128, 128, 0.25)",
+};
+// The same fills as solid dark colors, for terminals.
+const TINT_SOLID = {
+  rowCurrent: "#331f2b", playBg: "#3e2a33", remRow: "#37201f", addRow: "#233226",
+  remWord: "#72393a", addWord: "#3f6145", cardBg: "#1f201d", cardBorder: "#333333",
+  rule: "#2a2a27", diffBorder: "#3d3d3a",
+};
+
+// The colors one surface draws with.
+function palette(e) {
+  if (e.surface === "terminal") return { ...DARK, ...TINT_SOLID };
+  const pair = {};
+  for (const k of Object.keys(DARK)) pair[k] = `light-dark(${LIGHT[k]}, ${DARK[k]})`;
+  return { ...pair, ...TINT };
+}
+
+// SVG fills (drawn as images, so no light-dark): the pink and the tints,
+// which read on both themes.
+const SVG = {
+  pink: "#d965a2", ring: "#8a8884", ringText: "#9e9e9e", check: "#9a9496",
+  checkFill: "rgba(128, 128, 128, 0.24)", line: "rgba(128, 128, 128, 0.3)",
+  remFill: "rgba(200, 60, 70, 0.18)", remBorder: "rgba(200, 90, 100, 0.65)",
+  addFill: "rgba(83, 158, 110, 0.2)", addBorder: "rgba(100, 160, 115, 0.65)",
+  noneBorder: "rgba(128, 128, 128, 0.55)",
+  remWord: "rgba(205, 91, 96, 0.6)", addWord: "rgba(112, 187, 129, 0.55)",
 };
 
 // Module state. `pending` fills during a turn; `replay` is the last finished
@@ -178,24 +224,31 @@ const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 // ---------- drawings, for surfaces with Svg ----------
 
-const playIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="${C.playBg}"/><path d="M16 12.5 L28 20 L16 27.5 Z" fill="${C.pink}" stroke="${C.pink}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
+const playIcon = `<svg xmlns="http://www.w3.org/2000/svg" width="40" height="40" viewBox="0 0 40 40"><circle cx="20" cy="20" r="20" fill="${TINT.playBg}"/><path d="M16 12.5 L28 20 L16 27.5 Z" fill="${SVG.pink}" stroke="${SVG.pink}" stroke-width="1.5" stroke-linejoin="round"/></svg>`;
 
-// A numbered dot, with the timeline's line above and below it.
-const numberDot = (n, isCurrent, isFirst, isLast) =>
-  `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="36" viewBox="0 0 26 36">` +
-  (isFirst ? "" : `<rect x="12.25" y="0" width="1.5" height="5" fill="${C.rule}"/>`) +
-  (isLast ? "" : `<rect x="12.25" y="31" width="1.5" height="5" fill="${C.rule}"/>`) +
-  `<circle cx="13" cy="18" r="${isCurrent ? 12.5 : 11.5}" fill="${isCurrent ? C.pink : "none"}" stroke="${isCurrent ? C.pink : C.ring}" stroke-width="1.5"/>` +
-  `<text x="13" y="22.6" text-anchor="middle" font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600" fill="${isCurrent ? "#ffffff" : C.ringText}">${n}</text></svg>`;
+// A timeline dot, with the line above and below it: a check for a step
+// already seen, pink for the current one, a ring for the ones to come.
+function numberDot(n, kind, isFirst, isLast) {
+  const font = `font-family="system-ui, -apple-system, Segoe UI, sans-serif" font-size="13" font-weight="600"`;
+  const face = kind === "done"
+    ? `<circle cx="13" cy="18" r="12.5" fill="${SVG.checkFill}"/><path d="M8.5 18.2 L11.8 21.4 L17.6 15" fill="none" stroke="${SVG.check}" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>`
+    : kind === "current"
+      ? `<circle cx="13" cy="18" r="12.5" fill="${SVG.pink}"/><text x="13" y="22.6" text-anchor="middle" ${font} fill="#ffffff">${n}</text>`
+      : `<circle cx="13" cy="18" r="11.5" fill="none" stroke="${SVG.ring}" stroke-width="1.5"/><text x="13" y="22.6" text-anchor="middle" ${font} fill="${SVG.ringText}">${n}</text>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="26" height="36" viewBox="0 0 26 36">` +
+    (isFirst ? "" : `<rect x="12.25" y="0" width="1.5" height="5" fill="${SVG.line}"/>`) +
+    (isLast ? "" : `<rect x="12.25" y="31" width="1.5" height="5" fill="${SVG.line}"/>`) +
+    face + `</svg>`;
+}
 
-const rule = `<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1" viewBox="0 0 2000 1" preserveAspectRatio="none"><rect width="2000" height="1" fill="${C.rule}"/></svg>`;
+const rule = `<svg xmlns="http://www.w3.org/2000/svg" width="2000" height="1" viewBox="0 0 2000 1" preserveAspectRatio="none"><rect width="2000" height="1" fill="${TINT.rule}"/></svg>`;
 
 function swatch(kind) {
   const box = (fill, stroke) => `<rect x="1" y="1" width="16" height="16" rx="3.5" fill="${fill}" stroke="${stroke}" stroke-width="1.25"/>`;
-  const body = kind === "removed" ? box(C.legendRemFill, C.legendRemBorder)
-    : kind === "added" ? box(C.legendAddFill, C.legendAddBorder)
-    : kind === "unchanged" ? box("none", C.legendNoneBorder)
-    : `<clipPath id="l"><rect x="1" y="1" width="8" height="16"/></clipPath><rect x="1" y="1" width="16" height="16" rx="2" fill="${C.addWord}"/><rect x="1" y="1" width="16" height="16" rx="2" fill="${C.remWord}" clip-path="url(#l)"/>`;
+  const body = kind === "removed" ? box(SVG.remFill, SVG.remBorder)
+    : kind === "added" ? box(SVG.addFill, SVG.addBorder)
+    : kind === "unchanged" ? box("none", SVG.noneBorder)
+    : `<clipPath id="l"><rect x="1" y="1" width="8" height="16"/></clipPath><rect x="1" y="1" width="16" height="16" rx="2" fill="${SVG.addWord}"/><rect x="1" y="1" width="16" height="16" rx="2" fill="${SVG.remWord}" clip-path="url(#l)"/>`;
   return `<svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 18 18">${body}</svg>`;
 }
 
@@ -218,6 +271,7 @@ async function openReplay($) {
 // Drawn in the Pane, or in the band above the prompt when the surface can't
 // place a pane.
 function replayView($, e, inBand) {
+  const C = palette(e);
   const els = $.ui.resolve(e);
   const { Box, Text, Button } = els;
   const Svg = els.Svg;
@@ -239,7 +293,7 @@ function replayView($, e, inBand) {
   // A minimized pane in the desktop app: a glance.
   if (e.props?.placement === "widget") {
     return Box({ flexDirection: "column", children: [
-      Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: `EDIT ${k + 1} OF ${total}` }),
+      Text({ key: "l", size: "caption", weight: "bold", color: C.pink, children: `EDIT ${k + 1} OF ${total}` }),
       Text({ key: "n", weight: "semibold", color: C.title, wrap: "truncate-end", children: step.name }),
     ] });
   }
@@ -252,22 +306,22 @@ function replayView($, e, inBand) {
     const isCurrent = n === k;
     const { add, del } = countChanges(s.diff);
     return Button({
-      key: `step-${n}`, plain: true, label: `Edit ${n + 1}: ${s.name}`, hotkey: n < 9 ? String(n + 1) : undefined,
+      key: `step-${n}`, plain: true, label: `Edit ${n + 1}: ${s.name}`, hotkey: isTerminal && n < 9 ? String(n + 1) : undefined,
       onPress: () => go(n),
       children: Box({
         flexDirection: "row", alignItems: "center", gap: "sm", paddingX: "sm",
         backgroundColor: isCurrent ? C.rowCurrent : undefined,
         children: [
           Svg
-            ? Svg({ key: "dot", source: numberDot(n + 1, isCurrent, n === 0, n === total - 1), alt: String(n + 1), width: 26, height: 36 })
-            : Text({ key: "dot", color: isCurrent ? C.title : C.ringText, backgroundColor: isCurrent ? C.pink : undefined, children: ` ${n + 1} ` }),
+            ? Svg({ key: "dot", source: numberDot(n + 1, n < k ? "done" : isCurrent ? "current" : "next", n === 0, n === total - 1), alt: String(n + 1), width: 26, height: 36 })
+            : Text({ key: "dot", color: isCurrent ? C.title : C.text, backgroundColor: isCurrent ? C.pink : undefined, children: n < k && !isCurrent ? " ✓ " : ` ${n + 1} ` }),
           Text({ key: "name", color: isCurrent ? C.title : C.text, weight: isCurrent ? "semibold" : "regular", bold: isCurrent && isTerminal, wrap: "truncate-end", children: s.name }),
           s.where && s.where !== "project root"
             ? Text({ key: "where", color: C.where, size: "footnote", wrap: "truncate-end", children: `in ${s.where}` })
             : null,
           Box({ key: "gap", flexGrow: 1 }),
-          Text({ key: "add", color: C.plus, tabular: true, children: `+${add}` }),
-          Text({ key: "del", color: C.minus, tabular: true, children: `−${del}` }),
+          Text({ key: "add", color: C.green, tabular: true, children: `+${add}` }),
+          Text({ key: "del", color: C.red, tabular: true, children: `−${del}` }),
         ].filter(Boolean),
       }),
     });
@@ -279,12 +333,12 @@ function replayView($, e, inBand) {
     const bg = l.op === "+" ? C.addRow : l.op === "-" ? C.remRow : undefined;
     const wordBg = l.op === "+" ? C.addWord : C.remWord;
     const marker = l.op === "+" ? "+" : l.op === "-" ? "−" : " ";
-    const markColor = l.op === "+" ? C.addMark : l.op === "-" ? C.remMark : undefined;
+    const markColor = l.op === "+" ? C.green : l.op === "-" ? C.red : undefined;
     const body = l.words
       ? l.words.map((w, j) => (w.isChanged ? Text({ key: `w${j}`, backgroundColor: wordBg, children: w.t }) : w.t))
       : [l.t === "" ? " " : l.t];
     return Box({ key: `d${n}`, flexDirection: "row", paddingX: "sm", backgroundColor: bg, children:
-      Text({ mono: true, wrap: isTerminal ? "truncate-end" : "wrap", color: l.op === " " ? C.detail : C.codeText, children: [
+      Text({ mono: true, wrap: isTerminal ? "truncate-end" : "wrap", color: l.op === " " ? C.contextText : C.codeText, children: [
         Text({ key: "m", color: markColor, children: `${marker} ` }), ...body,
       ] }),
     });
@@ -295,7 +349,7 @@ function replayView($, e, inBand) {
   const detail = [step.where === "project root" ? `${step.name}, project root` : step.file, step.tool, step.note].filter(Boolean).join(" · ");
   const legend = (kind, label, glyph) => Box({ key: kind, flexDirection: "row", gap: "xs", alignItems: "center", children: [
     Svg ? Svg({ key: "s", source: swatch(kind), alt: "", width: 18, height: 18 })
-      : Text({ key: "s", color: kind === "added" ? C.addMark : kind === "removed" ? C.remMark : C.section, children: glyph }),
+      : Text({ key: "s", color: kind === "added" ? C.green : kind === "removed" ? C.red : C.section, children: glyph }),
     Text({ key: "t", size: "footnote", color: C.legendText, children: label }),
   ] });
   const isLast = k === total - 1;
@@ -317,7 +371,7 @@ function replayView($, e, inBand) {
       Svg ? Svg({ key: "rule", source: rule, alt: "", height: 1 })
         : Text({ key: "rule", color: C.rule, children: "─".repeat(Math.max(10, (e.props?.bodyColumns || 40) - 2)) }),
       Box({ key: "step", flexDirection: "column", gap: "xs", children: [
-        Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: `EDIT ${k + 1} OF ${total}` }),
+        Text({ key: "l", size: "caption", weight: "bold", color: C.pink, children: `EDIT ${k + 1} OF ${total}` }),
         Text({ key: "n", size: "heading", weight: "semibold", bold: true, color: C.title, children: step.name }),
         Text({ key: "d", size: "footnote", color: C.detail, wrap: "truncate-start", children: detail }),
       ] }),
@@ -327,10 +381,10 @@ function replayView($, e, inBand) {
         legend("changed", "Changed word", "◧"), legend("unchanged", "Unchanged", "□"),
       ] }),
       Box({ key: "buttons", flexDirection: "row", gap: "sm", children: [
-        Button({ key: "prev", label: "Previous edit", hotkey: "p", dimColor: k === 0, onPress: () => go(k - 1) }),
+        Button({ key: "prev", label: "Previous edit", hotkey: isTerminal ? "p" : undefined, dimColor: k === 0, onPress: () => go(k - 1) }),
         isLast
-          ? Button({ key: "done", variant: "primary", label: "Done", hotkey: "n", autoFocus: true, onPress: close })
-          : Button({ key: "next", variant: "primary", label: "Next edit", hotkey: "n", autoFocus: true, onPress: () => go(k + 1) }),
+          ? Button({ key: "done", variant: "primary", label: "Done", hotkey: isTerminal ? "n" : undefined, autoFocus: true, onPress: close })
+          : Button({ key: "next", variant: "primary", label: "Next edit", hotkey: isTerminal ? "n" : undefined, autoFocus: true, onPress: () => go(k + 1) }),
       ] }),
     ],
   });
@@ -338,6 +392,7 @@ function replayView($, e, inBand) {
 
 // The card above the prompt: how many edits, what Claude said, and a button.
 function card($, e) {
+  const C = palette(e);
   const els = $.ui.resolve(e);
   const { Box, Text, Button } = els;
   const Svg = els.Svg;
@@ -351,7 +406,7 @@ function card($, e) {
         Svg ? Svg({ key: "play", source: playIcon, alt: "Play", width: 40, height: 40 })
           : Text({ key: "play", color: C.pink, bold: true, children: "▶" }),
         Box({ key: "body", flexDirection: "column", flexShrink: 1, children: [
-          Text({ key: "l", size: "caption", weight: "bold", color: C.pinkLabel, children: "REPLAY THEATER" }),
+          Text({ key: "l", size: "caption", weight: "bold", color: C.pink, children: "REPLAY THEATER" }),
           Text({ key: "h", size: "heading", weight: "semibold", color: C.title, children: `${plural(n, "edit")} ready to replay` }),
           state.summary
             ? Text({ key: "s", color: C.summary, wrap: "truncate-end", maxLines: 2, children: [
@@ -363,7 +418,7 @@ function card($, e) {
       ],
     }),
     Box({ key: "row", flexDirection: "row", gap: "md", alignItems: "center", children: [
-      Button({ key: "open-replay", variant: "primary", label: "Replay edits", hotkey: "r", onPress: () => openReplay($) }),
+      Button({ key: "open-replay", variant: "primary", label: "Replay edits", hotkey: e.surface === "terminal" ? "r" : undefined, onPress: () => openReplay($) }),
       Text({ key: "or", color: C.hint, children: "or type /replay" }),
     ] }),
   ] });
