@@ -78,7 +78,8 @@ async function systemScheme($) {
   return "dark";
 }
 
-// Brings `state.scheme` up to date, and redraws when it changed.
+// Brings `state.scheme` up to date, and redraws when it changed. Asked only
+// when something is about to be drawn: a turn's card, or the pane opening.
 async function refreshScheme($) {
   const next = state.themeOption === "dark" || state.themeOption === "light" ? state.themeOption : await systemScheme($);
   if (next !== state.scheme) {
@@ -459,9 +460,6 @@ export function register(on, options) {
   on("session.start", async ($, e, next) => {
     const r = await next(e);
     await $.command.register({ name: "replay", description: "Replay Theater: step through the last turn's file edits" });
-    // Pick the palette now, and look again every 30 s for a theme switch.
-    await refreshScheme($);
-    if (state.themeOption === "auto") $.clock.every(30000, () => refreshScheme($));
     return r;
   });
 
